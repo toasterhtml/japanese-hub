@@ -5,11 +5,24 @@ local a=2^32;local b=a-1;local function c(d,e)local f,g=0,1;while d~=0 or e~=0 d
 
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
 local service = 38621
 local secret = "__PLATOBOOST_SECRET__"
 local useNonce = true
+
 local statusLabelRef = nil
-local onMessage = function(m) if statusLabelRef then statusLabelRef.Text = tostring(m) end end
+local statusDotRef = nil
+local setStatus = function(m, mode)
+	if statusLabelRef then statusLabelRef.Text = tostring(m) end
+	if statusDotRef then
+		statusDotRef.BackgroundColor3 = mode == "ok" and Color3.fromRGB(74, 222, 128)
+			or mode == "err" and Color3.fromRGB(248, 113, 113)
+			or mode == "warn" and Color3.fromRGB(250, 204, 21)
+			or Color3.fromRGB(148, 163, 184)
+	end
+end
 
 repeat task.wait(1) until game:IsLoaded()
 local requestSending = false
@@ -27,17 +40,22 @@ if fRequest then
 end
 
 local function cacheLink()
-	if not fRequest then onMessage("HTTP unavailable"); return false, "HTTP unavailable" end
+	if not fRequest then setStatus("HTTP request unavailable.", "err"); return false, "HTTP unavailable" end
 	if cachedTime + 600 < os.time() then
 		local okReq, res = pcall(function()
-			return fRequest({ Url = host .. "/public/start", Method = "POST", Body = HttpService:JSONEncode({ service = service, identifier = lDigest(fGetHwid()) }), Headers = { ["Content-Type"] = "application/json" } })
+			return fRequest({
+				Url = host .. "/public/start",
+				Method = "POST",
+				Body = HttpService:JSONEncode({ service = service, identifier = lDigest(fGetHwid()) }),
+				Headers = { ["Content-Type"] = "application/json" }
+			})
 		end)
 		if okReq and type(res) == "table" and res.StatusCode == 200 then
 			local d = HttpService:JSONDecode(res.Body)
 			if d.success then cachedLink = d.data.url; cachedTime = os.time(); return true, cachedLink end
-			onMessage(d.message); return false, d.message
+			setStatus(d.message, "err"); return false, d.message
 		end
-		onMessage("Failed to cache link."); return false, "Failed to cache link."
+		setStatus("Failed to cache link.", "err"); return false, "Failed to cache link."
 	end
 	return true, cachedLink
 end
@@ -51,22 +69,27 @@ end
 local function redeemKey(key)
 	local nonce = genNonce()
 	local okReq, res = pcall(function()
-		return fRequest({ Url = host .. "/public/redeem/" .. tostring(service), Method = "POST", Body = HttpService:JSONEncode({ identifier = lDigest(fGetHwid()), key = key, nonce = useNonce and nonce or nil }), Headers = { ["Content-Type"] = "application/json" } })
+		return fRequest({
+			Url = host .. "/public/redeem/" .. tostring(service),
+			Method = "POST",
+			Body = HttpService:JSONEncode({ identifier = lDigest(fGetHwid()), key = key, nonce = useNonce and nonce or nil }),
+			Headers = { ["Content-Type"] = "application/json" }
+		})
 	end)
 	if okReq and type(res) == "table" and res.StatusCode == 200 then
 		local d = HttpService:JSONDecode(res.Body)
 		if d.success and d.data and d.data.valid then
 			if not useNonce or d.data.hash == lDigest("true-" .. nonce .. "-" .. secret) then return true end
-			onMessage("failed to verify integrity."); return false
+			setStatus("failed to verify integrity.", "err"); return false
 		end
-		onMessage((d and d.message) or "key is invalid."); return false
+		setStatus((d and d.message) or "key is invalid.", "err"); return false
 	end
-	onMessage("server returned an invalid status code"); return false
+	setStatus("server returned an invalid status code", "err"); return false
 end
 
 local function verifyKey(key)
-	if not fRequest then onMessage("HTTP unavailable"); return false end
-	if requestSending then onMessage("slow down."); return false end
+	if not fRequest then setStatus("HTTP request unavailable.", "err"); return false end
+	if requestSending then setStatus("slow down, request in progress.", "warn"); return false end
 	requestSending = true
 	local nonce = genNonce()
 	local url = host .. "/public/whitelist/" .. tostring(service) .. "?identifier=" .. lDigest(fGetHwid()) .. "&key=" .. key .. (useNonce and ("&nonce=" .. nonce) or "")
@@ -76,34 +99,214 @@ local function verifyKey(key)
 		local d = HttpService:JSONDecode(res.Body)
 		if d.success and d.data and d.data.valid then
 			if not useNonce or d.data.hash == lDigest("true-" .. nonce .. "-" .. secret) then return true end
-			onMessage("failed to verify integrity."); return false
+			setStatus("failed to verify integrity.", "err"); return false
 		end
 		if string.sub(key, 1, 4) == "KEY_" then return redeemKey(key) end
-		onMessage("key is invalid."); return false
+		setStatus("key is invalid.", "err"); return false
 	end
-	onMessage("server returned an invalid status code"); return false
+	setStatus("server returned an invalid status code", "err"); return false
+end
+
+local function makeDraggable(dragBar, target)
+	local dragging, dragStart, startPos = false, nil, nil
+	dragBar.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = inp.Position; startPos = target.Position
+			inp.Changed:Connect(function() if inp.UserInputState == Enum.UserInputState.End then dragging = false end end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			local d = inp.Position - dragStart
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
 end
 
 local function promptKey()
 	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
-	if pg:FindFirstChild("JAPANESE_HUB_KeyUI") then pg.JAPANESE_HUB_KeyUI:Destroy() end
-	local gui = Instance.new("ScreenGui"); gui.Name = "JAPANESE_HUB_KeyUI"; gui.ResetOnSpawn = false; gui.Parent = pg
-	local frame = Instance.new("Frame"); frame.Size = UDim2.new(0, 360, 0, 200); frame.Position = UDim2.new(0.5, -180, 0.5, -100); frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30); frame.Parent = gui; Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
-	local title = Instance.new("TextLabel"); title.Size = UDim2.new(1, -20, 0, 26); title.Position = UDim2.new(0, 10, 0, 8); title.BackgroundTransparency = 1; title.Text = "JAPANESE HUB | KEY SYSTEM"; title.TextColor3 = Color3.new(1,1,1); title.Font = Enum.Font.GothamBold; title.TextSize = 13; title.Parent = frame
-	local box = Instance.new("TextBox"); box.Size = UDim2.new(1, -24, 0, 32); box.Position = UDim2.new(0, 12, 0, 42); box.BackgroundColor3 = Color3.fromRGB(36, 40, 50); box.TextColor3 = Color3.new(1,1,1); box.PlaceholderText = "Вставь ключ..."; box.Text = ""; box.Font = Enum.Font.Gotham; box.TextSize = 12; box.Parent = frame; Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
-	local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.new(1, -24, 0, 34); lbl.Position = UDim2.new(0, 12, 0, 80); lbl.BackgroundTransparency = 1; lbl.TextWrapped = true; lbl.Text = "Скопируй ссылку, пройди ключ и проверь"; lbl.TextColor3 = Color3.fromRGB(190, 200, 220); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 11; lbl.Parent = frame; statusLabelRef = lbl
-	local copyBtn = Instance.new("TextButton"); copyBtn.Size = UDim2.new(0.5, -15, 0, 32); copyBtn.Position = UDim2.new(0, 12, 1, -42); copyBtn.BackgroundColor3 = Color3.fromRGB(52, 58, 74); copyBtn.TextColor3 = Color3.new(1,1,1); copyBtn.Font = Enum.Font.GothamBold; copyBtn.TextSize = 11; copyBtn.Text = "Скопировать ссылку"; copyBtn.Parent = frame; Instance.new("UICorner", copyBtn).CornerRadius = UDim.new(0, 6)
-	local checkBtn = Instance.new("TextButton"); checkBtn.Size = UDim2.new(0.5, -15, 0, 32); checkBtn.Position = UDim2.new(0.5, 3, 1, -42); checkBtn.BackgroundColor3 = Color3.fromRGB(205, 65, 85); checkBtn.TextColor3 = Color3.new(1,1,1); checkBtn.Font = Enum.Font.GothamBold; checkBtn.TextSize = 11; checkBtn.Text = "Проверить ключ"; checkBtn.Parent = frame; Instance.new("UICorner", checkBtn).CornerRadius = UDim.new(0, 6)
-	copyBtn.MouseButton1Click:Connect(function()
-		local ok, link = cacheLink()
-		if ok and fSetClipboard then pcall(fSetClipboard, link); lbl.Text = "Ссылка скопирована!" elseif not ok then lbl.Text = tostring(link) end
+	if pg:FindFirstChild("JH_KeyUI") then pg.JH_KeyUI:Destroy() end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "JH_KeyUI"
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = pg
+
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(0, 390, 0, 236)
+	card.Position = UDim2.new(0.5, -195, 0.5, -118)
+	card.BackgroundColor3 = Color3.fromRGB(15, 17, 23)
+	card.BorderSizePixel = 0
+	card.Parent = gui
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 14)
+	Instance.new("UIStroke", card).Color = Color3.fromRGB(45, 52, 68)
+
+	local header = Instance.new("Frame")
+	header.Size = UDim2.new(1, 0, 0, 48)
+	header.BackgroundColor3 = Color3.fromRGB(22, 25, 34)
+	header.BorderSizePixel = 0
+	header.Parent = card
+	Instance.new("UICorner", header).CornerRadius = UDim.new(0, 14)
+	makeDraggable(header, card)
+
+	local accent = Instance.new("Frame")
+	accent.Size = UDim2.new(0, 4, 0, 22)
+	accent.Position = UDim2.new(0, 14, 0.5, -11)
+	accent.BackgroundColor3 = Color3.fromRGB(244, 63, 94)
+	accent.BorderSizePixel = 0
+	accent.Parent = header
+	Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -95, 0, 20)
+	title.Position = UDim2.new(0, 26, 0, 7)
+	title.BackgroundTransparency = 1
+	title.Text = "JAPANESE HUB"
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.fromRGB(248, 250, 252)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 14
+	title.Parent = header
+
+	local sub = Instance.new("TextLabel")
+	sub.Size = UDim2.new(1, -95, 0, 16)
+	sub.Position = UDim2.new(0, 26, 0, 25)
+	sub.BackgroundTransparency = 1
+	sub.Text = "Platoboost Key Gate • Service #38621"
+	sub.TextXAlignment = Enum.TextXAlignment.Left
+	sub.TextColor3 = Color3.fromRGB(148, 163, 184)
+	sub.Font = Enum.Font.Gotham
+	sub.TextSize = 10
+	sub.Parent = header
+
+	local badge = Instance.new("Frame")
+	badge.Size = UDim2.new(0, 62, 0, 22)
+	badge.Position = UDim2.new(1, -74, 0.5, -11)
+	badge.BackgroundColor3 = Color3.fromRGB(36, 41, 54)
+	badge.BorderSizePixel = 0
+	badge.Parent = header
+	Instance.new("UICorner", badge).CornerRadius = UDim.new(1, 0)
+
+	local badgeTxt = Instance.new("TextLabel")
+	badgeTxt.Size = UDim2.new(1, 0, 1, 0)
+	badgeTxt.BackgroundTransparency = 1
+	badgeTxt.Text = "MM2"
+	badgeTxt.TextColor3 = Color3.fromRGB(251, 113, 133)
+	badgeTxt.Font = Enum.Font.GothamBold
+	badgeTxt.TextSize = 10
+	badgeTxt.Parent = badge
+
+	local boxWrap = Instance.new("Frame")
+	boxWrap.Size = UDim2.new(1, -32, 0, 40)
+	boxWrap.Position = UDim2.new(0, 16, 0, 62)
+	boxWrap.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+	boxWrap.BorderSizePixel = 0
+	boxWrap.Parent = card
+	Instance.new("UICorner", boxWrap).CornerRadius = UDim.new(0, 9)
+
+	local boxStroke = Instance.new("UIStroke")
+	boxStroke.Color = Color3.fromRGB(51, 65, 85)
+	boxStroke.Thickness = 1
+	boxStroke.Parent = boxWrap
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -20, 1, 0)
+	box.Position = UDim2.new(0, 10, 0, 0)
+	box.BackgroundTransparency = 1
+	box.ClearTextOnFocus = false
+	box.PlaceholderText = "Paste your Platoboost key here..."
+	box.PlaceholderColor3 = Color3.fromRGB(100, 116, 139)
+	box.Text = ""
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.TextColor3 = Color3.fromRGB(248, 250, 252)
+	box.Font = Enum.Font.GothamMedium
+	box.TextSize = 12
+	box.Parent = boxWrap
+
+	box.Focused:Connect(function()
+		TweenService:Create(boxStroke, TweenInfo.new(0.15), { Color = Color3.fromRGB(244, 63, 94) }):Play()
 	end)
+	box.FocusLost:Connect(function()
+		TweenService:Create(boxStroke, TweenInfo.new(0.15), { Color = Color3.fromRGB(51, 65, 85) }):Play()
+	end)
+
+	local statusCard = Instance.new("Frame")
+	statusCard.Size = UDim2.new(1, -32, 0, 40)
+	statusCard.Position = UDim2.new(0, 16, 0, 112)
+	statusCard.BackgroundColor3 = Color3.fromRGB(20, 23, 31)
+	statusCard.BorderSizePixel = 0
+	statusCard.Parent = card
+	Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 9)
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.new(0, 8, 0, 8)
+	dot.Position = UDim2.new(0, 12, 0.5, -4)
+	dot.BackgroundColor3 = Color3.fromRGB(148, 163, 184)
+	dot.BorderSizePixel = 0
+	dot.Parent = statusCard
+	Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+	statusDotRef = dot
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -32, 1, -6)
+	lbl.Position = UDim2.new(0, 26, 0, 3)
+	lbl.BackgroundTransparency = 1
+	lbl.TextWrapped = true
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Text = "Get key link, complete checkpoint, then verify."
+	lbl.TextColor3 = Color3.fromRGB(203, 213, 225)
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 11
+	lbl.Parent = statusCard
+	statusLabelRef = lbl
+
+	local copyBtn = Instance.new("TextButton")
+	copyBtn.Size = UDim2.new(0.47, -10, 0, 38)
+	copyBtn.Position = UDim2.new(0, 16, 1, -52)
+	copyBtn.BackgroundColor3 = Color3.fromRGB(34, 39, 52)
+	copyBtn.BorderSizePixel = 0
+	copyBtn.Text = "Copy Key Link"
+	copyBtn.TextColor3 = Color3.fromRGB(226, 232, 240)
+	copyBtn.Font = Enum.Font.GothamBold
+	copyBtn.TextSize = 12
+	copyBtn.Parent = card
+	Instance.new("UICorner", copyBtn).CornerRadius = UDim.new(0, 9)
+
+	local checkBtn = Instance.new("TextButton")
+	checkBtn.Size = UDim2.new(0.53, -10, 0, 38)
+	checkBtn.Position = UDim2.new(0.47, -2, 1, -52)
+	checkBtn.BackgroundColor3 = Color3.fromRGB(225, 29, 72)
+	checkBtn.BorderSizePixel = 0
+	checkBtn.Text = "Verify & Launch"
+	checkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	checkBtn.Font = Enum.Font.GothamBold
+	checkBtn.TextSize = 12
+	checkBtn.Parent = card
+	Instance.new("UICorner", checkBtn).CornerRadius = UDim.new(0, 9)
+
+	copyBtn.MouseButton1Click:Connect(function()
+		setStatus("Generating key link...", "warn")
+		local ok, link = cacheLink()
+		if ok then
+			if fSetClipboard then pcall(fSetClipboard, link) end
+			setStatus(fSetClipboard and "Link copied to clipboard!" or tostring(link), "ok")
+		end
+	end)
+
 	local done = false
 	checkBtn.MouseButton1Click:Connect(function()
 		local k = string.match(box.Text, "^%s*(.-)%s*$")
-		if k == "" then lbl.Text = "Введи ключ"; return end
-		if verifyKey(k) then lbl.Text = "Успешно!"; task.wait(0.2); gui:Destroy(); done = true end
+		if k == "" then setStatus("Enter a key first.", "warn"); return end
+		setStatus("Verifying key...", "warn")
+		if verifyKey(k) then
+			setStatus("Key verified! Loading hub...", "ok")
+			task.wait(0.25)
+			gui:Destroy()
+			done = true
+		end
 	end)
+
 	repeat task.wait(0.1) until done
 	return true
 end
